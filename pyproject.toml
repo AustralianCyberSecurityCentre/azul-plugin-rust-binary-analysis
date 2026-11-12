@@ -1,6 +1,10 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
+requires = [    
+    "setuptools >= 64",
+    "setuptools_scm >= 8",
+    "setuptools_rust"
+]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "azul-plugin-rust-binary-analysis"
@@ -15,7 +19,6 @@ authors = [
 requires-python = ">=3.12"
 classifiers=[
     "Development Status :: 5 - Production/Stable",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
@@ -59,15 +62,6 @@ name = "cache"
 url = "https://devpi.acsc.internal/azul/stable/"
 explicit = true
 
-[tool.hatch.version]
-source = "vcs"
-
-[tool.hatch.version.raw-options]
-version_scheme = "only-version"
-
-[tool.hatch.version.fallback]
-version = "0.0.0"
-
 [dependency-groups]
 dev = [
   "azul-runner[test-utils]",
@@ -77,6 +71,17 @@ dev = [
   "tox>=4.34.1",
   "ty>=0.0.27",
 ]
+[tool.setuptools_scm]
+version_scheme = "only-version"
+
+[tool.setuptools]
+packages = ["azul_plugin_rust_binary_analysis"]
+#packages = ["rust_binary_analysis"]
+
+[[tool.setuptools-rust.ext-modules]]
+# Private Rust extension module to be nested into the Python package
+target = "rust_binary_analysis"
+path = "Cargo.toml"
 
 [tool.ruff]
 # formatter config

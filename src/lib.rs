@@ -13,6 +13,25 @@ use crate::{
 mod extractors;
 mod patterns;
 
+/// A Python module implemented in Rust. The name of this module must match
+/// the `lib.name` setting in the `Cargo.toml`, else Python will not be able to
+/// import the module.
+#[pyo3::pymodule]
+mod rust_binary_analysis {
+    use pyo3::prelude::*;
+
+    use crate::{Target, TargetData};
+    #[pyfunction]
+    pub fn analyze_binary(target: &str) -> String {
+        let result = match Target::new(target) {
+            Ok(t) => t,
+            Err(error) => return format!("ERROR: {error:?}").to_string(),
+        };
+
+        TargetData::from_target(&result).to_json().to_string()
+    }
+}
+
 struct Target {
     haystack: Vec<u8>,
     bin: Option<Binary>,
@@ -38,15 +57,11 @@ impl Target {
             None => (fs::read(&path)?, None),
         };
 
-        Ok(Self {
-            haystack,
-            bin,
-        })
+        Ok(Self { haystack, bin })
     }
 }
 
 impl Target {
-
     fn version_str_extraction(&self) -> Option<RustcVersionData> {
         let version_data = match &self.bin {
             Some(Binary::ELF(bin)) => extract_version(bin),
@@ -196,11 +211,11 @@ impl TargetData {
     }
 }
 
-pub fn analyze_binary(target: &String) -> String {
-    let result = match Target::new(target) {
-        Ok(t) => t,
-        Err(error) => return format!("ERROR: {error:?}").to_string(),
-    };
+// pub fn analyze_binary(target: &String) -> String {
+//     let result = match Target::new(target) {
+//         Ok(t) => t,
+//         Err(error) => return format!("ERROR: {error:?}").to_string(),
+//     };
 
-    TargetData::from_target(&result).to_json().to_string()
-}
+//     TargetData::from_target(&result).to_json().to_string()
+// }
