@@ -1,6 +1,6 @@
 """Test cases for plugin output."""
 
-import datetime
+import struct
 
 from azul_runner import (
     DATA_HASH,
@@ -16,31 +16,50 @@ from azul_runner import (
 
 from azul_plugin_rust_binary_analysis.main import AzulPluginRustBinaryAnalysis
 
+def make_pe_magic() -> bytes:
+    """Function to generate PE_magic"""
+    data = bytearray(1024)
+
+    # DOS
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 0x80)
+
+    # PE
+    data[0x80:0x84] = b"PE\x00\x00"
+
+    # FILE_HEADER
+    struct.pack_into("<H", data, 0x84, 0x14C)     # i386
+    struct.pack_into("<H", data, 0x86, 1)         # sections
+    struct.pack_into("<H", data, 0x94, 0xE0)      # optional header size
+    struct.pack_into("<H", data, 0x96, 0x0102)    # characteristics: executable
+
+    # OPTIONAL_HEADER
+    opt = 0x98
+    struct.pack_into("<H", data, opt + 0x00, 0x10B)   # PE32
+    struct.pack_into("<H", data, opt + 0x44, 3)       # Windows CUI subsystem
+
+    return bytes(data)
+
+MAGIC_ELF = b"\x7f\x45\x4c\x46\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+MAGIC_PE = make_pe_magic()
+
 
 class TestExecute(test_template.TestPlugin):
     PLUGIN_TO_TEST = AzulPluginRustBinaryAnalysis
 
-    def test_fail(self):
-        """Test a run where an error status is raised"""
-        data = b"error"
-        result = self.do_execution(data_in=[("content", data)])
-        self.assertJobResult(
-            result,
-            JobResult(
-                state=State(
-                    State.Label.ERROR_EXCEPTION,
-                    failure_name="Example Error",
-                    message="This file contained the magic error word",
-                )
-            ),
-        )
+    def test_empty(self):
+        """Test a run where no features will be found"""
+        # Enough of an elf header to pass magic
+        data = MAGIC_ELF
+        # But no actual content that should result in features (and will break lief)
 
-    def test_execute(self):
-        """Test an expected normal run"""
-        data = self.load_test_file_bytes(
-            "cd8764f579d38406fe77ab8ebcc4cec82e3ceef1d769ea2e9b84a866b6d0a119",
-            "Malicious Windows 32EXE key logger and credential stealer.",
-        )
+        result = self.do_execution(data_in=[("content", data)])
+        self.assertJobResult(result, JobResult(state=State(State.Label.COMPLETED_EMPTY)))
+
+    def test_version_string(self):
+        """Test a run where only the version string should be found"""
+        data = MAGIC_ELF + b"\nrustc version 9.9.9 (3f5fd8dd4 1975-01-01)"
+
         result = self.do_execution(data_in=[("content", data)])
         self.assertJobResult(
             result,
@@ -48,24 +67,21 @@ class TestExecute(test_template.TestPlugin):
                 state=State(State.Label.COMPLETED),
                 events=[
                     Event(
-                        sha256="cd8764f579d38406fe77ab8ebcc4cec82e3ceef1d769ea2e9b84a866b6d0a119",
+                        sha256="22da1f0158857bee2621199972d901ae75a7845b6bdc2f2b7a3b76fb261b76bf",
                         features={
-                            "compiletime": [FV("2021-03-17T23:10:05")],
-                            "embedded_url": [FV("https://another.uri:8081"), FV("https://example.uri:8080/feature")],
-                            "filepath": [FV("/path/to/a/bad/file.exe")],
-                            "port": [FV("8080", label="optional info", offset=65536, size=4)],
-                            "tag": [FV("This is an example of an ordinary string feature")],
+                            "rustc_version": [FV("9.9.9")],
+                            "rustc_version_commit_date": [FV("1975-01-01T00:00:00")],
+                            "rustc_version_short_hash": [FV("3f5fd8dd4")],
                         },
                     )
                 ],
             ),
         )
 
-    def test_add_child(self):
-        """Test a successful normal run that adds a child"""
-        data = b"add child"
-        child_data = b"the data buffer extracted"
-        child_hash = DATA_HASH(child_data).hexdigest()
+    def test_rustc_commit(self):
+        """Test a run where only rustc hash will be found"""
+        data = MAGIC_ELF + b"/rustc/3f5fd8dd41153bc5fdca9427e9e05be2c767ba23/library"
+
         result = self.do_execution(data_in=[("content", data)])
         self.assertJobResult(
             result,
@@ -73,33 +89,56 @@ class TestExecute(test_template.TestPlugin):
                 state=State(State.Label.COMPLETED),
                 events=[
                     Event(
-                        sha256="f86952a45bc58180d40ccaf12d05a2754687ccbc7d581f6e93d7a69b8f27e578",
-                        features={
-                            "compiletime": [FV(datetime.datetime(2021, 3, 17, 23, 10, 5))],
-                            "embedded_url": [
-                                FV("https://another.uri:8081"),
-                                FV("https://example.uri:8080/feature"),
-                            ],
-                            "filepath": [FV("/path/to/a/bad/file.exe")],
-                            "port": [FV(8080, label="optional info", offset=65536, size=4)],
-                            "tag": [FV("This is an example of an ordinary string feature")],
-                        },
-                    ),
-                    Event(
-                        sha256=child_hash,
-                        parent=EventParent(
-                            sha256="f86952a45bc58180d40ccaf12d05a2754687ccbc7d581f6e93d7a69b8f27e578",
-                        ),
-                        relationship={
-                            "action": "deobfuscated",
-                            "additional_key": "XOR 0x43",
-                            "additional_key2": "something relevant",
-                        },
-                        data=[EventData(hash=child_hash, label=DataLabel.CONTENT)],
-                        features={"tag": [FV("A USEFUL TAG")]},
-                    ),
+                        sha256="287a84703054e0f585b2b1233a61670d5f742172c42c87d0e889823fb790cdc8",
+                        features={"rustc_version_full_hash": [FV("3f5fd8dd41153bc5fdca9427e9e05be2c767ba23")]},
+                    )
                 ],
-                data={child_hash: b""},
             ),
         )
 
+    def test_dependency_extraction(self):
+        """Test for dependency extraction"""
+        data = MAGIC_ELF
+        data += b"/index.crates.io-6f17d22bba15001f/rayon-core-1.12.1/src/job.rs"
+        data += b"\\registry\\src\\github.com-1ecc6299db9ec823\\aho-corasick-0.7.15\\src\\ahocorasick.rs"
+        data += b"/rust/deps\\indexmap-2.2.6\\src\\map\\core.rs"
+        result_a = self.do_execution(data_in=[("content", data)])
+        self.assertEqual(result_a.state, State(State.Label.COMPLETED))
+
+        data = MAGIC_ELF
+        data += b"\\registry\\src\\github.com-1ecc6299db9ec823\\aho-corasick-0.7.15\\src\\ahocorasick.rs"
+        data += b"/rust/deps\\indexmap-2.2.6\\src\\map\\core.rs"
+        data += b"/index.crates.io-6f17d22bba15001f/rayon-core-1.12.1/src/job.rs"
+        result_b = self.do_execution(data_in=[("content", data)])
+        self.assertEqual(result_b.state, State(State.Label.COMPLETED))
+
+        # Validate that both extract the same dependencies by checking both hashes
+        self.assertEqual(
+            result_a.events[0].features["rust_dependency_hash"][0],
+            result_b.events[0].features["rust_dependency_hash"][0],
+        )
+        self.assertEqual(
+            result_a.events[0].features["rust_dependency_hash_precise"][0],
+            result_b.events[0].features["rust_dependency_hash_precise"][0],
+        )
+
+    def test_pdb_for_pe(self):
+        """Test ensuring a pdb is pulled from a PE"""
+        data = MAGIC_PE
+        data += b"D:\\a\\rustcat\\rustcat\\target\\release\\deps\\rcat.pdb"
+
+        result = self.do_execution(data_in=[("content", data)])
+
+        self.assertIn("pe_debug_codeview_filename", result.events[0].features)
+        self.assertEqual(
+            FV("D:\\a\\rustcat\\rustcat\\target\\release\\deps\\rcat.pdb"),
+            result.events[0].features["pe_debug_codeview_filename"][0],
+        )
+
+    def test_skip_pdb_for_non_pe(self):
+        """Test ensuring a pdb is not pulled from non-PE"""
+        data = MAGIC_ELF
+        data += b"D:\\a\\rustcat\\rustcat\\target\\release\\deps\\rcat.pdb"
+
+        result = self.do_execution(data_in=[("content", data)])
+        self.assertJobResult(result, JobResult(state=State(State.Label.COMPLETED_EMPTY)))

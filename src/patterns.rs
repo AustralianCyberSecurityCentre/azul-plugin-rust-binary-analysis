@@ -1,6 +1,8 @@
 use regex::bytes::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
+use std::sync::mpsc;
+use std::thread;
 
 #[derive(Debug)]
 pub struct RustcVersionData {
@@ -52,38 +54,13 @@ pub fn extract_rustc_commit(haystack: &[u8]) -> Option<String> {
     Some(str::from_utf8(&caps["hash"]).ok()?.to_string())
 }
 
-pub fn extract_libraries(haystack: &[u8]) -> Vec<String> {
-    // From rustBinaryTriage
-    // Find used libraries based on library -> * --> src -> *.rs paths
-    static REGEX: LazyLock<Regex> = LazyLock::new(|| {
-        match Regex::new(
-            r"[/\\]rustc/.*[/\\]library[/\\](?P<path>\w+(?:[/\\][a-zA-Z0-9_.-]+)+\.rs)",
-        ) {
-            Ok(reg) => reg,
-            Err(_) => panic!("Could not compile regex"),
-        }
-    });
-    let mut libs: Vec<String> = Vec::new();
-    let caps: Vec<Vec<u8>> = REGEX
-        .captures_iter(haystack)
-        .map(|lib| lib.name("path").unwrap().as_bytes().to_vec())
-        .collect();
-    for lib in &caps {
-        let path = String::from_utf8_lossy(lib).to_string();
-        if !libs.contains(&path) {
-            libs.push(path);
-        }
-    }
-    libs
-}
-
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct DependencyData {
     pub name: String,
     pub version: semver::Version,
 }
 
-pub fn extract_dependencies(haystack: &[u8]) -> Vec<DependencyData> {
+pub fn extract_dependencies(haystack: &[u8]) -> (Vec<DependencyData>, bool) {
     // Based on rustBinaryInfo (rbi)
     // Find cargo dependencies
 
@@ -101,7 +78,7 @@ pub fn extract_dependencies(haystack: &[u8]) -> Vec<DependencyData> {
             Err(_) => panic!("Could not compile regex"),
         }
     });
-    // Example /rust/deps\indexmap-2.2.6\src\map\core.r
+    // Example /rust/deps\indexmap-2.2.6\src\map\core.rs
     static RUST_REGEX: LazyLock<Regex> =
         LazyLock::new(
             || match Regex::new(r"rust.deps.([a-zA-Z0-9_-]+-[a-zA-Z0-9._-]+)") {
@@ -109,26 +86,56 @@ pub fn extract_dependencies(haystack: &[u8]) -> Vec<DependencyData> {
                 Err(_) => panic!("Could not compile regex"),
             },
         );
-    // Example crate-1.0.0\src\lib.rs
-    static CRATE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-        match Regex::new(r"\x00([a-z0-9_-]+-[0-9.]+-[a-zA-Z0-9._-]+)[\\/][a-z]") {
-            Ok(reg) => reg,
-            Err(_) => panic!("Could not compile regex"),
-        }
-    });
 
     let mut capture_set = HashSet::new();
-    let regexes: [&Regex; 4] = [&INDEX_REGEX, &REGISTRY_REGEX, &RUST_REGEX, &CRATE_REGEX];
 
-    // Find all matching hits
-    // TODO: make faster
-    for re in regexes {
-        for found in re.find_iter(haystack) {
-            if found.is_empty() {
-                continue;
-            }
-            capture_set.insert(found.as_bytes());
-        }
+    let (queue, err) = {
+        let (tx, rx) = mpsc::channel();
+        let mut index_failed: bool = false;
+        let mut registry_failed: bool = false;
+        let mut rust_failed: bool = false;
+        thread::scope(|s| {
+            s.spawn(|| {
+                for found in INDEX_REGEX.find_iter(haystack) {
+                    if found.is_empty() {
+                        continue;
+                    }
+                    match tx.send(found.as_bytes()) {
+                        Ok(_) => (),
+                        Err(_) => index_failed = true,
+                    }
+                }
+            });
+            s.spawn(|| {
+                for found in REGISTRY_REGEX.find_iter(haystack) {
+                    if found.is_empty() {
+                        continue;
+                    }
+                    match tx.send(found.as_bytes()) {
+                        Ok(_) => (),
+                        Err(_) => registry_failed = true,
+                    }
+                }
+            });
+            s.spawn(|| {
+                for found in RUST_REGEX.find_iter(haystack) {
+                    if found.is_empty() {
+                        continue;
+                    }
+                    match tx.send(found.as_bytes()) {
+                        Ok(_) => (),
+                        Err(_) => rust_failed = true,
+                    }
+                }
+            });
+        });
+        (
+            rx,
+            index_failed || registry_failed || rust_failed,
+        )
+    };
+    for finds in queue.iter() {
+        capture_set.insert(finds);
     }
 
     let mut result_set = HashSet::new();
@@ -166,9 +173,8 @@ pub fn extract_dependencies(haystack: &[u8]) -> Vec<DependencyData> {
         results.push(dep);
     }
 
-    // TODO: At this point we can mimic rbi and look up crates. This could allow us to make some inferences
     results.sort();
-    results
+    (results, err)
 }
 
 pub fn extract_cargo_home_directory(haystack: &[u8]) -> Option<String> {
