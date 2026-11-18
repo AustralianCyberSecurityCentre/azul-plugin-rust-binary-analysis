@@ -16,6 +16,7 @@ from azul_runner import (
 
 from azul_plugin_rust_binary_analysis.main import AzulPluginRustBinaryAnalysis
 
+
 def make_pe_magic() -> bytes:
     """Function to generate PE_magic"""
     data = bytearray(1024)
@@ -28,17 +29,18 @@ def make_pe_magic() -> bytes:
     data[0x80:0x84] = b"PE\x00\x00"
 
     # FILE_HEADER
-    struct.pack_into("<H", data, 0x84, 0x14C)     # i386
-    struct.pack_into("<H", data, 0x86, 1)         # sections
-    struct.pack_into("<H", data, 0x94, 0xE0)      # optional header size
-    struct.pack_into("<H", data, 0x96, 0x0102)    # characteristics: executable
+    struct.pack_into("<H", data, 0x84, 0x14C)  # i386
+    struct.pack_into("<H", data, 0x86, 1)  # sections
+    struct.pack_into("<H", data, 0x94, 0xE0)  # optional header size
+    struct.pack_into("<H", data, 0x96, 0x0102)  # characteristics: executable
 
     # OPTIONAL_HEADER
     opt = 0x98
-    struct.pack_into("<H", data, opt + 0x00, 0x10B)   # PE32
-    struct.pack_into("<H", data, opt + 0x44, 3)       # Windows CUI subsystem
+    struct.pack_into("<H", data, opt + 0x00, 0x10B)  # PE32
+    struct.pack_into("<H", data, opt + 0x44, 3)  # Windows CUI subsystem
 
     return bytes(data)
+
 
 MAGIC_ELF = b"\x7f\x45\x4c\x46\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 MAGIC_PE = make_pe_magic()
@@ -80,7 +82,7 @@ class TestExecute(test_template.TestPlugin):
 
     def test_rustc_commit(self):
         """Test a run where only rustc hash will be found"""
-        data = MAGIC_ELF + b"/rustc/3f5fd8dd41153bc5fdca9427e9e05be2c767ba23/library"
+        data = MAGIC_ELF + b"/rustc/04abc370b9f3855b28172b65a7f7d5a433f41412/library"
 
         result = self.do_execution(data_in=[("content", data)])
         self.assertJobResult(
@@ -89,8 +91,8 @@ class TestExecute(test_template.TestPlugin):
                 state=State(State.Label.COMPLETED),
                 events=[
                     Event(
-                        sha256="287a84703054e0f585b2b1233a61670d5f742172c42c87d0e889823fb790cdc8",
-                        features={"rustc_version_full_hash": [FV("3f5fd8dd41153bc5fdca9427e9e05be2c767ba23")]},
+                        sha256="b540145cbcd7d2a357b495608f5ccd9e26f76661ca12e561ac6c5a6c2528cdea",
+                        features={"rustc_version_full_hash": [FV("04abc370b9f3855b28172b65a7f7d5a433f41412")]},
                     )
                 ],
             ),
@@ -142,3 +144,40 @@ class TestExecute(test_template.TestPlugin):
 
         result = self.do_execution(data_in=[("content", data)])
         self.assertJobResult(result, JobResult(state=State(State.Label.COMPLETED_EMPTY)))
+
+    def test_infer_version(self):
+        """Test that we infer tagged versions properly"""
+        data = MAGIC_PE
+        data += b"/rustc/9fc6b43126469e3858e2fe86cafb4f0fd5068869/library"
+
+        result = self.do_execution(data_in=[("content", data)])
+        self.assertJobResult(
+            result,
+            JobResult(
+                state=State(State.Label.COMPLETED),
+                events=[
+                    Event(
+                        sha256="85cdd939224992a0a308df669b8fbbb101f9094991b55d38a4248ae07756ccb9",
+                        features={
+                            "rustc_version": [FV("1.84.0", label="Inferred from rustc_version_full_hash")],
+                            "rustc_version_full_hash": [FV("9fc6b43126469e3858e2fe86cafb4f0fd5068869")],
+                        },
+                    )
+                ],
+            ),
+        )
+
+    def test_catch_version_obfuscation(self):
+        """Check we catch if a rustc_version_full_hash does not match version"""
+        data = MAGIC_PE
+        data += b"/rustc/9fc6b43126469e3858e2fe86cafb4f0fd5068869/library"
+        data += b"\nrustc version 1.0.0 (9fc6b4312 1975-01-01)"
+
+        result = self.do_execution(data_in=[("content", data)])
+        self.assertIn("malformed", result.events[0].features)
+        self.assertEqual(
+            FV(
+                "rustc_version_full_hash (9fc6b43126469e3858e2fe86cafb4f0fd5068869) version lookup (1.84.0) does not match found version (1.0.0)"
+            ),
+            result.events[0].features["malformed"][0],
+        )

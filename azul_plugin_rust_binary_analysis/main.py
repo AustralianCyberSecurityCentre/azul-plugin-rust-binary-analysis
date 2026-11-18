@@ -2,9 +2,11 @@
 
 import datetime
 import json
+from importlib.resources import files
 
 import rust_binary_analysis
 from azul_runner import (
+    FV,
     BinaryPlugin,
     Feature,
     FeatureType,
@@ -13,6 +15,11 @@ from azul_runner import (
     add_settings,
     cmdline_run,
 )
+
+from azul_plugin_rust_binary_analysis.rust_db_info import RustVersionLookup
+
+db_path = files("azul_plugin_rust_binary_analysis") / "data" / "rust_releases.db"
+rvl = RustVersionLookup(str(db_path))
 
 
 class AzulPluginRustBinaryAnalysis(BinaryPlugin):
@@ -47,11 +54,11 @@ class AzulPluginRustBinaryAnalysis(BinaryPlugin):
         ),
         Feature("cargo_home", desc="the storage directory used by Cargo", type=FeatureType.String),
         Feature("pe_debug_codeview_filename", desc="PDB filepath for PE debug information", type=FeatureType.Filepath),
-        # Feature("pdb_path", desc="PDB filepath for PE debug information", type=FeatureType.String),
     ]
 
     def execute(self, job: Job):
         """Run the plugin."""
+        alternate_state = None
         path = job.get_data().get_filepath()
 
         data = rust_binary_analysis.analyze_binary(path)
@@ -65,6 +72,7 @@ class AzulPluginRustBinaryAnalysis(BinaryPlugin):
 
         json_data = json.loads(data)
 
+        # Fix / convert returned data
         if "pdb_path" in json_data:
             # Normalize to match other plugins
             json_data["pe_debug_codeview_filename"] = json_data.pop("pdb_path")
@@ -75,14 +83,33 @@ class AzulPluginRustBinaryAnalysis(BinaryPlugin):
 
         if "error" in json_data:
             error = json_data.pop("error")
-            self.add_many_feature_values(json_data)
-            return State(
+            alternate_state = State(
                 State.Label.COMPLETED_WITH_ERRORS,
                 "Completed with some errors.",
                 error,
             )
 
+        # Validation
+        ## Check version and hash match
+        if ("rustc_version_full_hash" in json_data) and ("rustc_version" in json_data):
+            version = rvl.get_version_info(json_data["rustc_version_full_hash"])
+            if version:
+                if not version.version == json_data["rustc_version"]:
+                    self.is_malformed(
+                        f"rustc_version_full_hash ({json_data['rustc_version_full_hash']}) version lookup ({version.version}) does not match found version ({json_data['rustc_version']})"
+                    )
+
+        # Inferences
+        if ("rustc_version_full_hash" in json_data) and ("rustc_version" not in json_data):
+            version = rvl.get_version_info(json_data["rustc_version_full_hash"])
+            if version:
+                label = "Inferred from rustc_version_full_hash"
+                json_data["rustc_version"] = FV(version.version, label=label)
+
         self.add_many_feature_values(json_data)
+
+        if alternate_state:
+            return alternate_state
 
 
 def main():

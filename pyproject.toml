@@ -30,6 +30,7 @@ classifiers=[
 dependencies = [
   "azul-bedrock",
   "azul-runner",
+  "sqlalchemy>=2.1.8",
 ]
 
 [project.scripts]
@@ -74,9 +75,14 @@ dev = [
 [tool.setuptools_scm]
 version_scheme = "only-version"
 
+[tool.setuptools.package-data]
+azul_plugin_rust_binary_analysis = [
+    "data/*.db",
+]
+
 [tool.setuptools]
 packages = ["azul_plugin_rust_binary_analysis"]
-#packages = ["rust_binary_analysis"]
+include-package-data = true
 
 [[tool.setuptools-rust.ext-modules]]
 # Private Rust extension module to be nested into the Python package

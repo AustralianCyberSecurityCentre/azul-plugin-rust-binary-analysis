@@ -215,7 +215,7 @@ class TestExecute(test_template.TestPlugin):
         """Test an expected normal run"""
         data = self.load_test_file_bytes(
             "0f82d74827913f91363f25148c2767ae6273fd07256f5999f5e801325348487b",
-            "VT sample with rust. Contains a pdb path and cargo home",
+            "VT sample with rust. Contains a pdb path and cargo home and only a rustc_version_full_hash",
         )
         result = self.do_execution(data_in=[("content", data)])
 
@@ -235,6 +235,17 @@ class TestExecute(test_template.TestPlugin):
         self.assertEqual(
             FV("D:\\a\\rustcat\\rustcat\\target\\release\\deps\\rcat.pdb"),
             result.events[0].features["pe_debug_codeview_filename"][0],
+        )
+
+        # Check inferring is working
+        self.assertIn("rustc_version_full_hash", result.events[0].features)
+        self.assertEqual(
+            FV("e092d0b6b43f2de967af0887873151bb1c0b18d3"),
+            result.events[0].features["rustc_version_full_hash"][0],
+        )
+        self.assertEqual(
+            FV("1.62.1", label="Inferred from rustc_version_full_hash"),
+            result.events[0].features["rustc_version"][0],
         )
 
     def test_vt_pe(self):
