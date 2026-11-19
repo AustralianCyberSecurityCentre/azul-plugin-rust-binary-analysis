@@ -4,7 +4,6 @@ import datetime
 import json
 from importlib.resources import files
 
-import rust_binary_analysis
 from azul_runner import (
     FV,
     BinaryPlugin,
@@ -16,6 +15,7 @@ from azul_runner import (
     cmdline_run,
 )
 
+import rust_binary_analysis
 from azul_plugin_rust_binary_analysis.rust_db_info import RustVersionLookup
 
 db_path = files("azul_plugin_rust_binary_analysis") / "data" / "rust_releases.db"
