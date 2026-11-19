@@ -37,6 +37,11 @@ def run(*args: str) -> str:
 
 def create_database() -> sqlite3.Connection:
     """Create a fresh database."""
+    DB_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
     if DB_PATH.exists():
         DB_PATH.unlink()
 
