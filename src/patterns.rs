@@ -12,6 +12,7 @@ pub struct RustcVersionData {
 }
 
 pub fn rustc_version(haystack: &[u8]) -> Option<RustcVersionData> {
+    // Looks for Rust version string: "rustc version #.#.# (xxxxxxxxx YYYY-DD-MM)"
     static REGEX: LazyLock<Regex> = LazyLock::new(|| {
         match Regex::new(
             r"rustc version (?P<version>\d+\.\d+\.\d+(-.*)?) \((?P<hash>\w{9}) (?P<date>\d{4}-\d{2}-\d{2})\)",
@@ -129,10 +130,7 @@ pub fn extract_dependencies(haystack: &[u8]) -> (Vec<DependencyData>, bool) {
                 }
             });
         });
-        (
-            rx,
-            index_failed || registry_failed || rust_failed,
-        )
+        (rx, index_failed || registry_failed || rust_failed)
     };
     for finds in queue.iter() {
         capture_set.insert(finds);
