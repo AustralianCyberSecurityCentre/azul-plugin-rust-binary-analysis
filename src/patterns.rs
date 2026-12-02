@@ -11,8 +11,9 @@ pub struct RustcVersionData {
     pub date: String,
 }
 
+/// Looks for Rust version string: "rustc version #.#.# (xxxxxxxxx YYYY-DD-MM)" within
+/// the haystack and returns it broken down in a RustcVersionData if found.
 pub fn rustc_version(haystack: &[u8]) -> Option<RustcVersionData> {
-    // Looks for Rust version string: "rustc version #.#.# (xxxxxxxxx YYYY-DD-MM)"
     static REGEX: LazyLock<Regex> = LazyLock::new(|| {
         match Regex::new(
             r"rustc version (?P<version>\d+\.\d+\.\d+(-.*)?) \((?P<hash>\w{9}) (?P<date>\d{4}-\d{2}-\d{2})\)",
@@ -44,6 +45,7 @@ pub fn rustc_version(haystack: &[u8]) -> Option<RustcVersionData> {
     })
 }
 
+/// Returns a full rustc commit hash if found in the haystack
 pub fn extract_rustc_commit(haystack: &[u8]) -> Option<String> {
     static REGEX: LazyLock<Regex> =
         LazyLock::new(|| match Regex::new(r"/rustc/(?P<hash>.{40})[/\\]library") {
@@ -185,10 +187,7 @@ pub fn extract_cargo_home_directory(haystack: &[u8]) -> Option<String> {
             },
         );
 
-    let caps = match REGEX.captures(haystack) {
-        Some(caps) => caps,
-        None => return None,
-    };
+    let caps = REGEX.captures(haystack)?;
     Some(str::from_utf8(&caps["path"]).ok()?.to_string())
 }
 
@@ -201,9 +200,6 @@ pub fn pdb_path(haystack: &[u8]) -> Option<String> {
             },
         );
 
-    let caps = match REGEX.captures(haystack) {
-        Some(caps) => caps,
-        None => return None,
-    };
+    let caps = REGEX.captures(haystack)?;
     Some(str::from_utf8(&caps["path"]).ok()?.to_string())
 }

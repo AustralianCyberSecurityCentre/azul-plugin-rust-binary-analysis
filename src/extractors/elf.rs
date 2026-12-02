@@ -7,12 +7,9 @@ use crate::patterns::{RustcVersionData, rustc_version};
 pub fn extract_version(binary: &Binary) -> Option<RustcVersionData> {
     match binary.section_by_name(".comment") {
         Some(section) => {
-            let version_data = match rustc_version(section.content()) {
-                Some(data) => data,
-                None => return None,
-            };
-            return Some(version_data);
+            let version_data = rustc_version(section.content())?;
+            Some(version_data)
         }
-        None => return None,
-    };
+        None => None,
+    }
 }

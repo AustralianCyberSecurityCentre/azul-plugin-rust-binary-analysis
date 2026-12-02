@@ -1,3 +1,8 @@
+//! # rust_binary_analysis
+//!
+//! 'rust_binary_analysis' is a Rust library used to do initial analysis of Rust binaries.
+//! It also includes and explicit function to call this library from python
+
 use json::{JsonValue, object};
 use lief::Binary;
 use std::{fs, path};
@@ -38,6 +43,9 @@ struct Target {
 }
 
 impl Target {
+    /// Creates a new target object from a given file
+    /// # Errors
+    /// May return any std::io::Result error
     fn new(path_str: &str) -> std::io::Result<Self> {
         let path: path::PathBuf = fs::canonicalize(path::Path::new(path_str))?;
         let mut file: fs::File = fs::File::open(&path)?;
@@ -45,19 +53,14 @@ impl Target {
 
         // Attempt to get a lief binary object and produce the haystack for regex'ing later
         // We cannot reliably use binary.write_to_bytes() as target may not be a valid binary
-        let bin = match Binary::from(&mut file) {
-            Some(Binary::ELF(bin)) => Some(Binary::ELF(bin)),
-            Some(Binary::PE(bin)) => Some(Binary::PE(bin)),
-            Some(Binary::COFF(bin)) => Some(Binary::COFF(bin)),
-            Some(Binary::MachO(bin)) => Some(Binary::MachO(bin)),
-            None => None,
-        };
+        let bin = Binary::from(&mut file);
 
         Ok(Self { haystack, bin })
     }
 }
 
 impl Target {
+    /// Attempts to find information on the version of rust used to build a binary
     fn version_str_extraction(&self) -> Option<RustcVersionData> {
         let version_data = match &self.bin {
             Some(Binary::ELF(bin)) => extract_version(bin),
@@ -71,18 +74,24 @@ impl Target {
         }
     }
 
+    /// Attempts to find a full rustc commit hash in the binary
     fn rustc_commit_extraction(&self) -> Option<String> {
         extract_rustc_commit(&self.haystack)
     }
 
+    /// Attempts to find any rust dependencies used when building the binary
+    /// # Errors
+    /// The bool will be true if there was an error while attempting to extract dependencies
     fn dependency_extraction(&self) -> (Vec<DependencyData>, bool) {
         extract_dependencies(&self.haystack)
     }
 
+    /// Attempts to find the cargo home directory used when building the binary
     fn cargo_home_directory_extraction(&self) -> Option<String> {
         extract_cargo_home_directory(&self.haystack)
     }
 
+    /// Attempts to find the pdb path of a PE or unknown file type
     fn pdb_path_extraction(&self) -> Option<String> {
         match &self.bin {
             Some(Binary::PE(bin)) => match extract_pdb_path(bin) {
@@ -97,8 +106,8 @@ impl Target {
     }
 }
 
+/// Produces a hash of all dependency names found in binary
 fn dependency_name_hash(deps: &Vec<DependencyData>) -> blake3::Hash {
-    // Produces a hash of all dependency names found in binary
     let mut hasher = blake3::Hasher::new();
     for dep in deps {
         hasher.update(dep.name.as_bytes());
@@ -106,8 +115,8 @@ fn dependency_name_hash(deps: &Vec<DependencyData>) -> blake3::Hash {
     hasher.finalize()
 }
 
+/// Produces a hash of all dependency names and versions found in binary
 fn dependency_name_and_version_hash(deps: &Vec<DependencyData>) -> blake3::Hash {
-    // Produces a hash of all dependency names and versions found in binary
     let mut hasher = blake3::Hasher::new();
     for dep in deps {
         hasher.update(dep.name.as_bytes());
@@ -129,6 +138,9 @@ struct TargetData {
 }
 
 impl TargetData {
+    /// Takes a Target and generates a TargetData object
+    /// # Errors
+    /// If there are any errors while generating, they will be reported in the error member.
     fn from_target(target: &Target) -> Self {
         // Switch to metadata/version
         let rustc_version = target.version_str_extraction();
@@ -157,23 +169,18 @@ impl TargetData {
         }
     }
 
+    /// Converts TargetData to a JSON object
     fn to_json(self) -> JsonValue {
         let mut data = object!();
 
-        match self.rustc_version {
-            Some(version) => {
-                data["rustc_version"] = version.rustc_version.into();
-                data["rustc_version_short_hash"] = version.rustc_partial_hash.into();
-                data["rustc_version_commit_date"] = version.date.into();
-            }
-            None => {}
+        if let Some(version) = self.rustc_version {
+            data["rustc_version"] = version.rustc_version.into();
+            data["rustc_version_short_hash"] = version.rustc_partial_hash.into();
+            data["rustc_version_commit_date"] = version.date.into();
         }
 
-        match self.rustc_commit {
-            Some(commit) => {
-                data["rustc_version_full_hash"] = commit.into();
-            }
-            None => {}
+        if let Some(commit) = self.rustc_commit {
+            data["rustc_version_full_hash"] = commit.into();
         }
 
         if !self.dependencies.is_empty() {
@@ -181,7 +188,7 @@ impl TargetData {
             let mut names_with_version = Vec::new();
             for d in self.dependencies {
                 names.push(d.name.clone());
-                names_with_version.push(format!("{}-{}", d.name, d.version.to_string()));
+                names_with_version.push(format!("{}-{}", d.name, d.version));
             }
 
             data["rust_dependency"] = names.into();
@@ -191,18 +198,16 @@ impl TargetData {
                 self.dependency_hash_precise.to_hex().to_string().into();
         }
 
-        match self.pdb_path {
-            Some(string) => data["pdb_path"] = string.into(),
-            None => (),
-        }
-        match self.cargo_home {
-            Some(string) => data["cargo_home"] = string.into(),
-            None => (),
+        if let Some(string) = self.pdb_path {
+            data["pdb_path"] = string.into()
         }
 
-        match self.error {
-            Some(string) => data["error"] = string.into(),
-            None => (),
+        if let Some(string) = self.cargo_home {
+            data["cargo_home"] = string.into()
+        }
+
+        if let Some(string) = self.error {
+            data["error"] = string.into()
         }
         data
     }
