@@ -28,19 +28,33 @@ RUN apt-get update && \
     $(grep -vE "^\s*(#|$)" /tmp/src/debian.txt | tr "\n" " ") && \
     rm -rf /tmp/src/debian.txt /var/lib/apt/lists/*
 
+# Apt installing rust may give us an old or invalid version
+# Instead use rustup to install desired target
+ARG RUST_VERSION=1.93.1
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y \
+ && ~/.cargo/bin/rustup toolchain install ${RUST_VERSION} \
+ && ~/.cargo/bin/rustup default ${RUST_VERSION}
+
+#  Add rust to PATH
+ENV PATH=/root/.cargo/bin/:$PATH
+
 # copy all files not in .dockerignore
 COPY ./ /tmp/src
 RUN pip install uv
 
 # build and install package
 WORKDIR /tmp/src
+
+# Generate the release DB
+RUN python3 scripts/release_db_gen.py
+
 # Install all dependencies
 RUN uv sync --frozen --no-editable
-# Install package with version attached. (hatchling and hatch-vcs installed after sync to avoid being uninstalled)
-RUN uv pip install --system hatchling hatch-vcs
+# Install package with version attached. (rust to python requires setup tools)
+RUN uv pip install --system build setuptools_scm
 RUN uv build . --out-dir /tmp/
 RUN uv pip uninstall --system azul-plugin-rust-binary-analysis
-RUN uv pip install --system --no-deps --find-links /tmp/ azul-plugin-rust-binary-analysis==$(hatchling version)
+RUN uv pip install --system --no-deps --find-links /tmp/ azul-plugin-rust-binary-analysis==$(cd /tmp/src && python -m setuptools_scm)
 
 # Upgrade to dev azul dependencies or upgrade non-dev azul dependencies depending on branch.
 RUN if [ "$GIT_BRANCH_NAME" = "refs/heads/dev" ] ; then \

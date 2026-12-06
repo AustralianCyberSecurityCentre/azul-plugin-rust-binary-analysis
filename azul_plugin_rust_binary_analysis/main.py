@@ -1,6 +1,8 @@
 """Azul Plugin To Analyze Rust Binaries."""
 
 import datetime
+import json
+from importlib.resources import files
 
 from azul_runner import (
     FV,
@@ -13,54 +15,101 @@ from azul_runner import (
     cmdline_run,
 )
 
+import rust_binary_analysis
+from azul_plugin_rust_binary_analysis.rust_db_info import RustVersionLookup
+
+db_path = files("azul_plugin_rust_binary_analysis") / "data" / "rust_releases.db"
+rvl = RustVersionLookup(str(db_path))
+
+
 class AzulPluginRustBinaryAnalysis(BinaryPlugin):
     """Azul Plugin To Analyze Rust Binaries."""
 
     VERSION = "2026.11.10"
     SETTINGS = add_settings(
-        # Only select text files
-        filter_data_types={"content": ["text/", "executable/windows/"]},
+        filter_data_types={"content": ["executable/"]},
     )
     FEATURES = [
-        Feature("embedded_url", desc="URL found embedded in content", type=FeatureType.Uri),
-        Feature("tag", desc="Any informational label about the sample", type=FeatureType.String),
-        Feature("port", desc="Port used to communicate", type=FeatureType.Integer),
-        Feature("compiletime", desc="DateTime the entity was compiled", type=FeatureType.Datetime),
-        Feature("filepath", desc="Filepath on disk", type=FeatureType.Filepath),
+        Feature("rustc_version", desc="The rustc version", type=FeatureType.String),
+        Feature(
+            "rustc_version_short_hash", desc="Git short hash of the build of the compiler", type=FeatureType.String
+        ),
+        Feature("rustc_version_commit_date", desc="Commit date of the compiler", type=FeatureType.Datetime),
+        Feature("rustc_version_full_hash", desc="Git hash of the build of the compiler", type=FeatureType.String),
+        Feature("rust_dependency", desc="Rust dependencies detected in the binary", type=FeatureType.String),
+        Feature(
+            "rust_dependencies_with_version",
+            desc="Rust dependencies detected in the binary and their version",
+            type=FeatureType.String,
+        ),
+        Feature(
+            "rust_dependency_hash",
+            desc="blake3 hash of dependencies names found in alphabetical order",
+            type=FeatureType.String,
+        ),
+        Feature(
+            "rust_dependency_hash_precise",
+            desc="blake3 hash of dependencies names and their versions in alphabetical order",
+            type=FeatureType.String,
+        ),
+        Feature("cargo_home", desc="the storage directory used by Cargo", type=FeatureType.String),
+        Feature("pe_debug_codeview_filename", desc="PDB filepath for PE debug information", type=FeatureType.Filepath),
     ]
 
     def execute(self, job: Job):
         """Run the plugin."""
-        buf = job.get_data().read()
+        alternate_state = None
+        path = job.get_data().get_filepath()
 
-        if buf == b"add child":
-            # Example of how to add a related entity
-            c = self.add_child_with_data(
-                {
-                    "action": "deobfuscated",
-                    "additional_key": "XOR 0x43",
-                    "additional_key2": "something relevant",
-                },
-                b"the data buffer extracted",
-            )
-            c.add_feature_values("tag", "A USEFUL TAG")
+        data = rust_binary_analysis.analyze_binary(path)
 
-        if buf == b"error":
+        if data[:7] == "ERROR: ":
             return State(
-                State.Label.ERROR_EXCEPTION,
-                "Example Error",
-                "This file contained the magic error word",
+                State.Label.COMPLETED_WITH_ERRORS,
+                "Completed with some errors.",
+                data,
             )
 
-        self.add_feature_values("tag", "This is an example of an ordinary string feature")
-        # Example URI feature type
-        self.add_feature_values("embedded_url", ["https://example.uri:8080/feature", "https://another.uri:8081"])
-        # Example FeatureValue with OPTIONAL kwargs
-        self.add_feature_values("port", FV(8080, offset=0x10000, label="optional info", size=4))
-        # Example datetime
-        self.add_feature_values("compiletime", datetime.datetime(2021, 3, 17, 23, 10, 5))
-        # Example Filepath
-        self.add_feature_values("filepath", "/path/to/a/bad/file.exe")
+        json_data = json.loads(data)
+
+        # Fix / convert returned data
+        if "pdb_path" in json_data:
+            # Normalize to match other plugins
+            json_data["pe_debug_codeview_filename"] = json_data.pop("pdb_path")
+
+        if "rustc_version_commit_date" in json_data:
+            date_str = json_data["rustc_version_commit_date"]
+            json_data["rustc_version_commit_date"] = datetime.date.fromisoformat(date_str)
+
+        if "error" in json_data:
+            error = json_data.pop("error")
+            alternate_state = State(
+                State.Label.COMPLETED_WITH_ERRORS,
+                "Completed with some errors.",
+                error,
+            )
+
+        # Validation
+        ## Check version and hash match
+        if ("rustc_version_full_hash" in json_data) and ("rustc_version" in json_data):
+            version = rvl.get_version_info(json_data["rustc_version_full_hash"])
+            if version:
+                if not version.version == json_data["rustc_version"]:
+                    self.is_malformed(
+                        f"rustc_version_full_hash ({json_data['rustc_version_full_hash']}) version lookup ({version.version}) does not match found version ({json_data['rustc_version']})"
+                    )
+
+        # Inferences
+        if ("rustc_version_full_hash" in json_data) and ("rustc_version" not in json_data):
+            version = rvl.get_version_info(json_data["rustc_version_full_hash"])
+            if version:
+                label = "Inferred from rustc_version_full_hash"
+                json_data["rustc_version"] = FV(version.version, label=label)
+
+        self.add_many_feature_values(json_data)
+
+        if alternate_state:
+            return alternate_state
 
 
 def main():
